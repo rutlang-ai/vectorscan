@@ -912,6 +912,30 @@ if (DUMP_SUPPORT)
     set(hs_compile_SRCS ${hs_compile_SRCS} ${hs_dump_SRCS})
 endif()
 
+option(VECTORSCAN_USE_SAFECPP "Harden hs_runtime allocation and deserialization with rutlang-ai/safecpp" ON)
+set(VECTORSCAN_SAFECPP_DIR "" CACHE PATH "Optional local path to rutlang-ai/safecpp checkout")
+
+if(VECTORSCAN_USE_SAFECPP)
+    if(VECTORSCAN_SAFECPP_DIR)
+        set(_VS_SAFECPP_INCLUDE_DIR "${VECTORSCAN_SAFECPP_DIR}/include")
+    else()
+        include(FetchContent)
+        FetchContent_Declare(
+            safecpp
+            GIT_REPOSITORY https://github.com/rutlang-ai/safecpp.git
+            GIT_TAG be3746c77ef8bbf857ed1e51268f0dd2df93d622
+            GIT_SHALLOW TRUE)
+        set(SAFECPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+        set(SAFECPP_BUILD_CLANG_PLUGIN OFF CACHE BOOL "" FORCE)
+        FetchContent_MakeAvailable(safecpp)
+        set(_VS_SAFECPP_INCLUDE_DIR "${safecpp_SOURCE_DIR}/include")
+    endif()
+    set_source_files_properties(src/database.c src/scratch.c PROPERTIES
+        LANGUAGE CXX
+        COMPILE_OPTIONS "-std=c++23;-fno-exceptions;-fno-rtti;-fno-threadsafe-statics;-fno-unwind-tables;-fno-asynchronous-unwind-tables;-Wno-deprecated;-DVECTORSCAN_USE_SAFECPP=1;-isystem;${_VS_SAFECPP_INCLUDE_DIR}"
+    )
+endif()
+
 # we group things by sublibraries, specifying shared and static and then
 # choose which ones to build
 

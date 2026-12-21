@@ -43,6 +43,24 @@
 #include "rose/rose_internal.h"
 #include "util/unaligned.h"
 
+#if defined(VECTORSCAN_USE_SAFECPP)
+#include <safecpp/checked_arithmetic.h>
+#include <safecpp/trap.h>
+#endif
+
+static really_inline
+int db_total_size(size_t payload_len, size_t *out) {
+#if defined(VECTORSCAN_USE_SAFECPP)
+    return !safecpp::add_overflow(sizeof(struct hs_database), payload_len, out);
+#else
+    if (payload_len > SIZE_MAX - sizeof(struct hs_database)) {
+        return 0;
+    }
+    *out = sizeof(struct hs_database) + payload_len;
+    return 1;
+#endif
+}
+
 static really_inline
 int db_correctly_aligned(const void *db) {
     return ISALIGNED_N(db, alignof(unsigned long long));
@@ -74,9 +92,12 @@ hs_error_t HS_CDECL hs_serialize_database(const hs_database_t *db, char **bytes,
         return ret;
     }
 
-    size_t length = sizeof(struct hs_database) + db->length;
+    size_t length = 0;
+    if (!db_total_size(db->length, &length)) {
+        return HS_INVALID;
+    }
 
-    char *out = hs_misc_alloc(length);
+    char *out = (char *)hs_misc_alloc(length);
     ret = hs_check_alloc(out);
     if (ret != HS_SUCCESS) {
         hs_misc_free(out);
@@ -101,7 +122,7 @@ hs_error_t HS_CDECL hs_serialize_database(const hs_database_t *db, char **bytes,
     *buf = db->reserved1;
     buf++;
 
-    const char *bytecode = hs_get_bytecode(db);
+    const char *bytecode = (const char *)hs_get_bytecode(db);
     memcpy(buf, bytecode, db->length);
 
     *bytes = out;
@@ -156,9 +177,11 @@ hs_error_t db_decode_header(const char **bytes, const size_t length,
     }
 
     header->length = unaligned_load_u32(buf++);
-    if (length != sizeof(struct hs_database) + header->length) {
+    size_t expected_length = 0;
+    if (!db_total_size(header->length, &expected_length) ||
+        length != expected_length) {
         DEBUG_PRINTF("bad length %zu, expecting %zu\n", length,
-                     sizeof(struct hs_database) + header->length);
+                     expected_length);
         return HS_INVALID;
     }
 
@@ -176,7 +199,7 @@ hs_error_t db_decode_header(const char **bytes, const size_t length,
 // Check the CRC on a database
 static
 hs_error_t db_check_crc(const hs_database_t *db) {
-    const char *bytecode = hs_get_bytecode(db);
+    const char *bytecode = (const char *)hs_get_bytecode(db);
     u32 crc = Crc32c_ComputeBuf(0, bytecode, db->length);
     if (crc != db->crc32) {
         DEBUG_PRINTF("crc mismatch! 0x%x != 0x%x\n", crc, db->crc32);
@@ -189,7 +212,13 @@ static
 void db_copy_bytecode(const char *serialized, hs_database_t *db) {
     // we need to align things manually
     uintptr_t shift = (uintptr_t)db->bytes & 0x3f;
-    db->bytecode = offsetof(struct hs_database, bytes) - shift;
+#if defined(VECTORSCAN_USE_SAFECPP)
+    if (shift > offsetof(struct hs_database, bytes)) {
+        SAFECPP_TRAP("vectorscan db bytecode alignment shift %zu exceeds header offset",
+                     (size_t)shift);
+    }
+#endif
+    db->bytecode = (u32)(offsetof(struct hs_database, bytes) - shift);
     char *bytecode = (char *)db + db->bytecode;
 
     // Copy the bytecode into place
@@ -223,7 +252,10 @@ hs_error_t HS_CDECL hs_deserialize_database_at(const char *bytes,
     }
 
     // Zero new space for safety
-    size_t dblength = sizeof(struct hs_database) + header.length;
+    size_t dblength = 0;
+    if (!db_total_size(header.length, &dblength)) {
+        return HS_INVALID;
+    }
     memset(db, 0, dblength);
 
     // Copy the decoded header into place
@@ -263,8 +295,11 @@ hs_error_t HS_CDECL hs_deserialize_database(const char *bytes,
     }
 
     // Allocate space for new database
-    size_t dblength = sizeof(struct hs_database) + header.length;
-    struct hs_database *tempdb = hs_database_alloc(dblength);
+    size_t dblength = 0;
+    if (!db_total_size(header.length, &dblength)) {
+        return HS_INVALID;
+    }
+    struct hs_database *tempdb = (struct hs_database *)hs_database_alloc(dblength);
     ret = hs_check_alloc(tempdb);
     if (ret != HS_SUCCESS) {
         hs_database_free(tempdb);
@@ -300,7 +335,9 @@ hs_error_t HS_CDECL hs_database_size(const hs_database_t *db, size_t *size) {
         return ret;
     }
 
-    *size = sizeof(struct hs_database) + db->length;
+    if (!db_total_size(db->length, size)) {
+        return HS_INVALID;
+    }
     return HS_SUCCESS;
 }
 
@@ -319,7 +356,9 @@ hs_error_t HS_CDECL hs_serialized_database_size(const char *bytes,
         return HS_INVALID;
     }
 
-    *size = sizeof(struct hs_database) + header.length;
+    if (!db_total_size(header.length, size)) {
+        return HS_INVALID;
+    }
     return HS_SUCCESS;
 }
 
@@ -387,7 +426,7 @@ hs_error_t print_database_string(char **s, u32 version, const platform_t plat,
     size_t len = 256;
 
     while (1) {
-        char *buf = hs_misc_alloc(len);
+        char *buf = (char *)hs_misc_alloc(len);
         hs_error_t ret = hs_check_alloc(buf);
         if (ret != HS_SUCCESS) {
             hs_misc_free(buf);
@@ -429,6 +468,10 @@ hs_error_t HS_CDECL hs_serialized_database_info(const char *bytes,
         return ret;
     }
 
+    if (header.length < offsetof(struct RoseEngine, mode) + sizeof(u32)) {
+        return HS_INVALID;
+    }
+
     u32 mode = unaligned_load_u32(bytes + offsetof(struct RoseEngine, mode));
 
     return print_database_string(info, header.version, header.platform, mode);
@@ -448,7 +491,7 @@ hs_error_t HS_CDECL hs_database_info(const hs_database_t *db, char **info) {
     platform_t plat;
     plat = db->platform;
 
-    const struct RoseEngine *rose = hs_get_bytecode(db);
+    const struct RoseEngine *rose = (const struct RoseEngine *)hs_get_bytecode(db);
 
     return print_database_string(info, db->version, plat, rose->mode);
 }

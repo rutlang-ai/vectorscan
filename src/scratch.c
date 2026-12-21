@@ -44,6 +44,47 @@
 #include "rose/rose_internal.h"
 #include "util/fatbit.h"
 
+#if defined(VECTORSCAN_USE_SAFECPP)
+#include <safecpp/checked_arithmetic.h>
+#include <safecpp/trap.h>
+#endif
+
+static really_inline
+int scratch_checked_mul(size_t a, size_t b, size_t *out) {
+#if defined(VECTORSCAN_USE_SAFECPP)
+    return !safecpp::mul_overflow(a, b, out);
+#else
+    if (b != 0 && a > SIZE_MAX / b) {
+        return 0;
+    }
+    *out = a * b;
+    return 1;
+#endif
+}
+
+static really_inline
+int scratch_checked_add_to(size_t *total, size_t inc) {
+#if defined(VECTORSCAN_USE_SAFECPP)
+    return safecpp::try_add_to(total, inc);
+#else
+    if (inc > SIZE_MAX - *total) {
+        return 0;
+    }
+    *total += inc;
+    return 1;
+#endif
+}
+
+static really_inline
+int scratch_checked_roundup(size_t val, size_t align, size_t *out) {
+    size_t tmp = val;
+    if (!scratch_checked_add_to(&tmp, align - 1)) {
+        return 0;
+    }
+    *out = tmp & ~(align - 1);
+    return 1;
+}
+
 /**
  * Determine the space required for a correctly aligned array of fatbit
  * structure, laid out as:
@@ -55,17 +96,25 @@
  * fatbit_size() call.
  */
 static
-size_t fatbit_array_size(u32 num_entries, u32 fatbit_len) {
+int fatbit_array_size(u32 num_entries, u32 fatbit_len, size_t *out) {
     size_t len = 0;
+    size_t ptr_bytes = 0;
+    size_t entry_bytes = 0;
 
     // Array of pointers to each fatbit entry.
-    len += sizeof(struct fatbit *) * num_entries;
+    if (!scratch_checked_mul(sizeof(struct fatbit *), num_entries, &ptr_bytes) ||
+        !scratch_checked_add_to(&len, ptr_bytes)) {
+        return 0;
+    }
 
     // Fatbit entries themselves.
-    len = ROUNDUP_N(len, alignof(struct fatbit));
-    len += (size_t)fatbit_len * num_entries;
+    if (!scratch_checked_roundup(len, alignof(struct fatbit), &len) ||
+        !scratch_checked_mul(fatbit_len, num_entries, &entry_bytes) ||
+        !scratch_checked_add_to(&len, entry_bytes)) {
+        return 0;
+    }
 
-    return ROUNDUP_N(len, 8); // Round up for potential padding.
+    return scratch_checked_roundup(len, 8, out); // Round up for potential padding.
 }
 
 /** Used by hs_alloc_scratch and hs_clone_scratch to allocate a complete
@@ -82,43 +131,80 @@ hs_error_t alloc_scratch(const hs_scratch_t *proto, hs_scratch_t **scratch) {
     u32 anchored_literal_region_len = proto->anchored_literal_region_len;
     u32 anchored_literal_fatbit_size = proto->anchored_literal_fatbit_size;
 
-    u32 som_store_size = proto->som_store_count * sizeof(u64a);
-    u32 som_attempted_store_size = som_store_size; // Same as som_store_size
+    size_t som_store_size = 0;
+    if (!scratch_checked_mul(proto->som_store_count, sizeof(u64a), &som_store_size)) {
+        *scratch = NULL;
+        return HS_NOMEM;
+    }
+    size_t som_attempted_store_size = som_store_size; // Same as som_store_size
     u32 som_now_size = proto->som_fatbit_size;
     u32 som_attempted_size = som_now_size; // Same as som_now_size
 
     struct hs_scratch *s;
     struct hs_scratch *s_tmp;
-    size_t queue_size = queueCount * sizeof(struct mq);
-    size_t qmpq_size = queueCount * sizeof(struct queue_match);
+    size_t queue_size = 0;
+    size_t qmpq_size = 0;
+    if (!scratch_checked_mul(queueCount, sizeof(struct mq), &queue_size) ||
+        !scratch_checked_mul(queueCount, sizeof(struct queue_match), &qmpq_size)) {
+        *scratch = NULL;
+        return HS_NOMEM;
+    }
 
     assert(anchored_literal_region_len < 8 * sizeof(s->al_log_sum));
 
-    size_t anchored_literal_region_size = fatbit_array_size(
-        anchored_literal_region_len, proto->anchored_literal_fatbit_size);
-    size_t delay_region_size =
-        fatbit_array_size(DELAY_SLOT_COUNT, proto->delay_fatbit_size);
+    size_t anchored_literal_region_size = 0;
+    size_t delay_region_size = 0;
+    if (!fatbit_array_size(anchored_literal_region_len,
+                           proto->anchored_literal_fatbit_size,
+                           &anchored_literal_region_size) ||
+        !fatbit_array_size(DELAY_SLOT_COUNT, proto->delay_fatbit_size,
+                           &delay_region_size)) {
+        *scratch = NULL;
+        return HS_NOMEM;
+    }
+
+    size_t deduper_logs_size = 0;
+    size_t deduper_som_offsets_size = 0;
+    if (!scratch_checked_mul(4, deduperLogSize, &deduper_logs_size) ||
+        !scratch_checked_mul(2 * sizeof(u64a), deduperCount, &deduper_som_offsets_size)) {
+        *scratch = NULL;
+        return HS_NOMEM;
+    }
 
     // the size is all the allocated stuff, not including the struct itself
-    size_t size = queue_size + 63
-                  + bStateSize + tStateSize
-                  + fullStateSize + 63 /* cacheline padding */
-                  + proto->handledKeyFatbitSize /* handled roles */
-                  + activeQueueArraySize /* active queue array */
-                  + 2 * deduperLogSize /* need odd and even logs */
-                  + 2 * deduperLogSize /* ditto som logs */
-                  + 2 * sizeof(u64a) * deduperCount /* start offsets for som */
-                  + anchored_literal_region_size + qmpq_size
-                  + delay_region_size
-                  + som_store_size
-                  + som_now_size
-                  + som_attempted_size
-                  + som_attempted_store_size + 15;
+    size_t size = 0;
+    if (!scratch_checked_add_to(&size, queue_size) ||
+        !scratch_checked_add_to(&size, 63) ||
+        !scratch_checked_add_to(&size, bStateSize) ||
+        !scratch_checked_add_to(&size, tStateSize) ||
+        !scratch_checked_add_to(&size, fullStateSize) ||
+        !scratch_checked_add_to(&size, 63) || /* cacheline padding */
+        !scratch_checked_add_to(&size, proto->handledKeyFatbitSize) || /* handled roles */
+        !scratch_checked_add_to(&size, activeQueueArraySize) || /* active queue array */
+        !scratch_checked_add_to(&size, deduper_logs_size) || /* odd/even + som logs */
+        !scratch_checked_add_to(&size, deduper_som_offsets_size) || /* start offsets for som */
+        !scratch_checked_add_to(&size, anchored_literal_region_size) ||
+        !scratch_checked_add_to(&size, qmpq_size) ||
+        !scratch_checked_add_to(&size, delay_region_size) ||
+        !scratch_checked_add_to(&size, som_store_size) ||
+        !scratch_checked_add_to(&size, som_now_size) ||
+        !scratch_checked_add_to(&size, som_attempted_size) ||
+        !scratch_checked_add_to(&size, som_attempted_store_size) ||
+        !scratch_checked_add_to(&size, 15)) {
+        *scratch = NULL;
+        return HS_NOMEM;
+    }
 
     /* the struct plus the allocated stuff plus padding for cacheline
      * alignment */
-    const size_t alloc_size = sizeof(struct hs_scratch) + size + 256;
-    s_tmp = hs_scratch_alloc(alloc_size);
+    size_t alloc_size = sizeof(struct hs_scratch);
+    if (!scratch_checked_add_to(&alloc_size, size) ||
+        !scratch_checked_add_to(&alloc_size, 256) ||
+        alloc_size > UINT32_MAX) {
+        *scratch = NULL;
+        return HS_NOMEM;
+    }
+    s_tmp = (struct hs_scratch *)hs_scratch_alloc(alloc_size);
     hs_error_t err = hs_check_alloc(s_tmp);
     if (err != HS_SUCCESS) {
         hs_scratch_free(s_tmp);
@@ -127,14 +213,14 @@ hs_error_t alloc_scratch(const hs_scratch_t *proto, hs_scratch_t **scratch) {
     }
 
     memset(s_tmp, 0, alloc_size);
-    s = ROUNDUP_PTR(s_tmp, 64);
+    s = (struct hs_scratch *)ROUNDUP_PTR(s_tmp, 64);
     DEBUG_PRINTF("allocated %zu bytes at %p but realigning to %p\n", alloc_size, s_tmp, s);
     DEBUG_PRINTF("sizeof %zu\n", sizeof(struct hs_scratch));
     *s = *proto;
 
     s->magic = SCRATCH_MAGIC;
     s->in_use = 0;
-    s->scratchSize = alloc_size;
+    s->scratchSize = (u32)alloc_size;
     s->scratch_alloc = (char *)s_tmp;
     s->fdr_conf = NULL;
 
@@ -230,7 +316,14 @@ hs_error_t alloc_scratch(const hs_scratch_t *proto, hs_scratch_t **scratch) {
     *scratch = s;
 
     // Don't get too big for your boots
+#if defined(VECTORSCAN_USE_SAFECPP)
+    if ((uintptr_t)(current - (char *)s_tmp) > alloc_size) {
+        SAFECPP_TRAP("vectorscan scratch layout overflow: used %zu > alloc_size %zu",
+                     (size_t)(current - (char *)s_tmp), alloc_size);
+    }
+#else
     assert((size_t)(current - (char *)s) <= alloc_size);
+#endif
 
     // Init q->scratch ptr for every queue.
     for (struct mq *qi = s->queues; qi != s->queues + queueCount; ++qi) {
@@ -271,11 +364,11 @@ hs_error_t HS_CDECL hs_alloc_scratch(const hs_database_t *db,
         }
     }
 
-    const struct RoseEngine *rose = hs_get_bytecode(db);
+    const struct RoseEngine *rose = (const struct RoseEngine *)hs_get_bytecode(db);
     int resize = 0;
 
     hs_scratch_t *proto;
-    hs_scratch_t *proto_tmp = hs_scratch_alloc(sizeof(struct hs_scratch) + 256);
+    hs_scratch_t *proto_tmp = (hs_scratch_t *)hs_scratch_alloc(sizeof(struct hs_scratch) + 256);
     hs_error_t proto_ret = hs_check_alloc(proto_tmp);
     if (proto_ret != HS_SUCCESS) {
         hs_scratch_free(proto_tmp);
@@ -286,7 +379,7 @@ hs_error_t HS_CDECL hs_alloc_scratch(const hs_database_t *db,
         return proto_ret;
     }
 
-    proto = ROUNDUP_PTR(proto_tmp, 64);
+    proto = (hs_scratch_t *)ROUNDUP_PTR(proto_tmp, 64);
 
     if (*scratch) {
         *proto = **scratch;
