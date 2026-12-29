@@ -75,7 +75,7 @@ u64a lg2_64_impl(u64a x) {
 static really_inline
 u32 findAndClearLSB_32_impl(u32 *v) {
 #ifndef NO_ASM
-    u32 val = *v, offset;
+    u32 val = *v, offset = 0;
     __asm__ ("bsf %1, %0\n"
              "btr %0, %1\n"
              : "=r" (offset), "=r" (val)
@@ -94,7 +94,7 @@ static really_inline
 u32 findAndClearLSB_64_impl(u64a *v) {
 #ifdef ARCH_64_BIT
 #if !defined(NO_ASM)
-    u64a val = *v, offset;
+    u64a val = *v, offset = 0;
     __asm__ ("bsfq %1, %0\n"
              "btrq %0, %1\n"
              : "=r" (offset), "=r" (val)
@@ -102,7 +102,7 @@ u32 findAndClearLSB_64_impl(u64a *v) {
     *v = val;
 #else
     // generic variant using gcc's builtin on 64-bit
-    u64a val = *v, offset;
+    u64a val = *v, offset = 0;
     offset = ctz64(val);
     *v = val & (val - 1);
 #endif // ARCH_X86_64
@@ -116,7 +116,7 @@ u32 findAndClearLSB_64_impl(u64a *v) {
 static really_inline
 u32 findAndClearMSB_32_impl(u32 *v) {
 #if !defined(NO_ASM)
-    u32 val = *v, offset;
+    u32 val = *v, offset = 0;
     __asm__ ("bsr %1, %0\n"
              "btr %0, %1\n"
              : "=r" (offset), "=r" (val)
@@ -135,7 +135,7 @@ static really_inline
 u32 findAndClearMSB_64_impl(u64a *v) {
 #ifdef ARCH_64_BIT
 #if !defined(NO_ASM)
-    u64a val = *v, offset;
+    u64a val = *v, offset = 0;
     __asm__ ("bsrq %1, %0\n"
              "btrq %0, %1\n"
              : "=r" (offset), "=r" (val)
@@ -143,7 +143,7 @@ u32 findAndClearMSB_64_impl(u64a *v) {
     *v = val;
 #else
     // generic variant using gcc's builtin on 64-bit
-    u64a val = *v, offset;
+    u64a val = *v, offset = 0;
     offset = 63 - clz64_impl(val);
     *v = val & ~(1ULL << offset);
 #endif // ARCH_X86_64
