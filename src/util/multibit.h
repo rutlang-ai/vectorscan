@@ -275,7 +275,7 @@ MMB_TYPE mmbit_get_flat_block(const u8 *bits, u32 n_bits) {
         return unaligned_load_u16(bits);
     case 3:
     case 4: {
-        u32 rv;
+        u32 rv = 0;
         assert(n_bytes <= sizeof(rv));
         memcpy(&rv, bits + n_bytes - sizeof(rv), sizeof(rv));
         rv >>= (sizeof(rv) - n_bytes) * 8; /* need to shift to get things in
@@ -285,7 +285,7 @@ MMB_TYPE mmbit_get_flat_block(const u8 *bits, u32 n_bits) {
         return rv;
     }
     default: {
-        u64a rv;
+        u64a rv = 0;
         assert(n_bytes <= sizeof(rv));
         memcpy(&rv, bits + n_bytes - sizeof(rv), sizeof(rv));
         rv >>= (sizeof(rv) - n_bytes) * 8; /* need to shift to get things in

@@ -239,7 +239,7 @@ hs_error_t HS_CDECL hs_deserialize_database_at(const char *bytes,
     }
 
     // Decode the header
-    hs_database_t header;
+    hs_database_t header = {};
     hs_error_t ret = db_decode_header(&bytes, length, &header);
     if (ret != HS_SUCCESS) {
         return ret;
@@ -282,7 +282,7 @@ hs_error_t HS_CDECL hs_deserialize_database(const char *bytes,
     *db = NULL;
 
     // Decode and check the header
-    hs_database_t header;
+    hs_database_t header = {};
     hs_error_t ret = db_decode_header(&bytes, length, &header);
     if (ret != HS_SUCCESS) {
         return ret;
@@ -346,7 +346,7 @@ hs_error_t HS_CDECL hs_serialized_database_size(const char *bytes,
                                                 const size_t length,
                                                 size_t *size) {
     // Decode and check the header
-    hs_database_t header;
+    hs_database_t header = {};
     hs_error_t ret = db_decode_header(&bytes, length, &header);
     if (ret != HS_SUCCESS) {
         return ret;
@@ -462,7 +462,7 @@ hs_error_t HS_CDECL hs_serialized_database_info(const char *bytes,
     *info = NULL;
 
     // Decode and check the header
-    hs_database_t header;
+    hs_database_t header = {};
     hs_error_t ret = db_decode_header(&bytes, length, &header);
     if (ret != HS_SUCCESS) {
         return ret;
